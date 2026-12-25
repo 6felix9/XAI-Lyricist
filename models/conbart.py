@@ -132,9 +132,16 @@ class Bart(nn.Module):
         num_syllables_remaining = num_syllables
         sentence_num = 0
         
+        ## the melody never changes during decoding, so encode it only once
+        cond_embeds = self.mel_embed(**enc_inputs)
+        encoder_outputs = self.model.get_encoder()(inputs_embeds=cond_embeds)
+
+        ## KV cache: attention keys/values of the tokens decoded so far
+        past_key_values = None
+        step_words = dec_inputs['word']  ## tokens not in the cache yet (the full prompt at first)
+
         for step in tqdm(range(decode_length)):
-            cond_embeds = self.mel_embed(**enc_inputs)
-            tgt_embeds = self.tgt_word_emb(dec_inputs['word'])
+            tgt_embeds = self.tgt_word_emb(step_words)
             # gt_size = dec_inputs['word'].shape[-1]
             # gt_labels = dec_inputs_full['word'][:, :gt_size]
             
@@ -163,9 +170,12 @@ class Bart(nn.Module):
                             cross_attention_mask[i, 0, sep_pos_y[j-1]+1:sep_pos_y[j]+1, sep_pos_x[j-1]+1:sep_pos_x[j]+1] = 1
             """
             
-            model_outputs = self.model(inputs_embeds=cond_embeds,
-                                       decoder_inputs_embeds=tgt_embeds)
+            model_outputs = self.model(encoder_outputs=encoder_outputs,
+                                       decoder_inputs_embeds=tgt_embeds,
+                                       past_key_values=past_key_values,
+                                       use_cache=True)
                                        # labels=gt_labels) 
+            past_key_values = model_outputs.past_key_values
             predicts = model_outputs.logits
             
             word_predict = predicts
@@ -205,8 +215,9 @@ class Bart(nn.Module):
             
             # print(f"wordid: {word_id} word: {token_str}, syllable: {word_syll_num}, remain: {num_syllables_remaining}")
             
+            step_words = torch.LongTensor([[word_id]]).to(device)
             dec_inputs = {
-                'word': torch.cat((dec_inputs['word'], torch.LongTensor([[word_id]]).to(device)), dim=1),
+                'word': torch.cat((dec_inputs['word'], step_words), dim=1),
                 'remainder': torch.cat((dec_inputs['remainder'], torch.LongTensor([[num_syllables_token]]).to(device)), dim=1),
             }
             
